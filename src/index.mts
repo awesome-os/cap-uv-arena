@@ -1,0 +1,7 @@
+/**
+ * @file src/index.mts
+ * @description Barrel exports for `@awesome-os/cap-uv-arena`.
+ */
+export * from './clock.mts';
+export * from './arena-loop.mts';
+export * from './addon-binding.mts';

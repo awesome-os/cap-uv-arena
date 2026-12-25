@@ -1,0 +1,20 @@
+{
+  "name": "@awesome-os/cap-uv-arena",
+  "version": "0.0.0-t83251743.3d690ff6.517cde99.0",
+  "type": "module",
+  "description": "Phase 1 SharedArrayBuffer out-of-order ring proactor, virtual clock, per-chain linking, C11 stealify_b8g_abi.h, and capability-gated stealify-b8g.node loader interface.",
+  "exports": {
+    ".": "./src/index.mts",
+    "./capability": "./src/capability.mts",
+    "./clock": "./src/clock.mts",
+    "./arena-loop": "./src/arena-loop.mts",
+    "./addon-binding": "./src/addon-binding.mts"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mts"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "license": "Apache-2.0"
+}

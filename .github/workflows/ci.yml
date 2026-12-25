@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Run tests
+        shell: bash
+        run: |
+          START_MS=$(node -e "console.log(Date.now())")
+          set +e
+          npm test
+          EXIT_CODE=$?
+          set -e
+          END_MS=$(node -e "console.log(Date.now())")
+          ELAPSED_MS=$((END_MS - START_MS))
+          STATUS="passed"
+          if [ "$EXIT_CODE" -ne 0 ]; then
+            STATUS="failed"
+          fi
+          echo "[timing] npm test -> ${ELAPSED_MS} ms"
+          {
+            echo "### Test Summary (${{ matrix.os }})"
+            echo ""
+            echo "| Step | Status | Duration |"
+            echo "| --- | --- | --- |"
+            echo "| \`npm test\` | ${STATUS} | ${ELAPSED_MS} ms |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$EXIT_CODE"

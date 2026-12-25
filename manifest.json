@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.awesome-os.cap-uv-arena",
+  "name": "Awesome-OS UV Arena Capability",
+  "version": "0.0.0-t83251743.3d690ff6.517cde99.0",
+  "license": "Apache-2.0",
+  "author": "awesome-os",
+  "description": "Phase 1 pure SharedArrayBuffer out-of-order ring proactor, virtual clock, per-chain linking, C11 stealify_b8g_abi.h, and capability-gated stealify-b8g.node loader interface. Real OS io_uring/IOCP native addon compilation is Phase 2.",
+  "kinds": [
+    "runtime",
+    "library"
+  ],
+  "isolation": "section",
+  "zone": "runtime",
+  "plane": "core",
+  "specialize": true,
+  "defaultProfile": "x86_64-v3-b8g_v1@dispatch",
+  "provides": [
+    "uvArena.createClock",
+    "uvArena.createArenaLoop",
+    "uvArena.loadAddonBinding",
+    "uvArena.submitChain",
+    "uvArena.drainCompletions"
+  ],
+  "requires": [],
+  "entryPoints": {
+    "main": "src/index.mts",
+    "capability": "src/capability.mts"
+  },
+  "triplet": {
+    "abi": "83251743",
+    "signature": "3d690ff6",
+    "impl": "517cde99"
+  }
+}

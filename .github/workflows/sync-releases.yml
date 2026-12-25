@@ -1,0 +1,17 @@
+name: Sync RELEASES.md
+
+on:
+  release:
+    types: [published, edited, deleted]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    uses: awesome-os/maintenance-workflows/.github/workflows/reusable-sync-releases.yml@main
