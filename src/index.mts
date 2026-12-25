@@ -5,4 +5,6 @@
 export * from './clock.mts';
 export * from './arena-loop.mts';
 export * from './addon-binding.mts';
+export * from './wasi-preview1.mts';
 export * from './wasi-loader.mts';
+export * from './unified-entry.mts';

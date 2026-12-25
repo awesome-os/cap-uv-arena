@@ -9,7 +9,9 @@
     "./clock": "./src/clock.mts",
     "./arena-loop": "./src/arena-loop.mts",
     "./addon-binding": "./src/addon-binding.mts",
-    "./wasi-loader": "./src/wasi-loader.mts"
+    "./wasi-preview1": "./src/wasi-preview1.mts",
+    "./wasi-loader": "./src/wasi-loader.mts",
+    "./unified-entry": "./src/unified-entry.mts"
   },
   "scripts": {
     "test": "node --test tests/*.test.mts"

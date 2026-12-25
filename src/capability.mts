@@ -15,8 +15,13 @@ import {
   createMonotonicClock,
   createNodeShellShim,
   createStealifyB8gBinding,
+  createUnifiedWasiEntrypoint,
   createVirtualClock,
+  createWasiPreview1Instance,
+  formatTargetTuple,
   isValidWasmHeader,
+  parseSemVerTriplet,
+  parseTargetTuple,
   runWasiModule,
 } from './index.mts';
 
@@ -41,6 +46,11 @@ export function createUvArenaCapability() {
     'uv.createBinding': createStealifyB8gBinding,
     'uv.createNodeShellShim': createNodeShellShim,
     'uv.isValidWasmHeader': isValidWasmHeader,
+    'uv.createWasiPreview1': createWasiPreview1Instance,
+    'uv.createUnifiedEntrypoint': createUnifiedWasiEntrypoint,
+    'uv.parseTargetTuple': parseTargetTuple,
+    'uv.formatTargetTuple': formatTargetTuple,
+    'uv.parseSemVerTriplet': parseSemVerTriplet,
     'uv.runWasiModule': runWasiModule,
   };
 }
