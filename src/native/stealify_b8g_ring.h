@@ -33,11 +33,12 @@ typedef struct StealifyChainState {
   uint32_t failed;
 } StealifyChainState;
 
-/** Platform backend state (OS kernel queue calls are currently stub hooks). */
+/** Platform backend state (Windows IOCP uses a real kernel handle when opened). */
 typedef struct StealifyBackendState {
   void*    os_handle;
-  uint32_t kind;     /* 1=win32-iocp-stub, 2=linux-io_uring-stub, 3=macos-kqueue-stub, 0=generic-sync-stub */
+  uint32_t kind;             /* 1=win32-iocp, 2=linux-io_uring-stub, 3=macos-kqueue-stub, 0=generic-sync-stub */
   uint32_t initialized;
+  uint32_t is_native_kernel; /* 1 when real OS kernel queue handle succeeded, 0 otherwise */
   uint64_t ops_dispatched;
 } StealifyBackendState;
 
@@ -59,10 +60,22 @@ typedef struct StealifyRing {
 const char* stealify_ring_backend_name(void);
 
 /**
- * Returns 1 if OS kernel queue calls (IOCP / io_uring / kqueue) are wired,
- * or 0 if the backend is currently a synchronous stub hook.
+ * Returns 1 if OS kernel queue calls (IOCP / io_uring / kqueue) are wired
+ * for this platform target, or 0 if the backend is a synchronous stub hook.
  */
 int stealify_ring_backend_is_native_kernel(void);
+
+/**
+ * Returns the active backend name for a live ring instance. Reports
+ * "win32-iocp" ONLY when the real Windows IOCP handle succeeded.
+ */
+const char* stealify_ring_instance_backend_name(const StealifyRing* ring);
+
+/**
+ * Returns 1 ONLY when `ring` holds an open, real OS kernel queue handle,
+ * or 0 if closed or running on a synchronous stub fallback.
+ */
+int stealify_ring_instance_is_native_kernel(const StealifyRing* ring);
 
 /**
  * Initializes a ring proactor over caller-owned `header`, `sq`, and `cq`.

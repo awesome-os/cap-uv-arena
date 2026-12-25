@@ -28,7 +28,11 @@ static int has_valid_wasm_header(const unsigned char* buf, size_t len) {
            buf[4] == 0x01 && buf[5] == 0x00 && buf[6] == 0x00 && buf[7] == 0x00;
 }
 
-static int run_ring_selftest(uint32_t* out_submitted, uint32_t* out_drained) {
+static int run_ring_selftest(
+    uint32_t*    out_submitted,
+    uint32_t*    out_drained,
+    const char** out_backend,
+    int*         out_is_native_kernel) {
     StealifyRingHeader header;
     StealifySqEntry sq[SELFTEST_RING_CAP];
     StealifyCqEntry cq[SELFTEST_RING_CAP];
@@ -104,6 +108,8 @@ static int run_ring_selftest(uint32_t* out_submitted, uint32_t* out_drained) {
 
     StealifyCqEntry out[SELFTEST_RING_CAP];
     uint32_t drained = stealify_ring_drain(&ring, out, SELFTEST_RING_CAP);
+    const char* active_backend = stealify_ring_instance_backend_name(&ring);
+    int active_native = stealify_ring_instance_is_native_kernel(&ring);
     stealify_ring_close(&ring);
 
     if (drained != 4u) return 17;
@@ -114,6 +120,8 @@ static int run_ring_selftest(uint32_t* out_submitted, uint32_t* out_drained) {
 
     *out_submitted = submitted;
     *out_drained = drained;
+    *out_backend = active_backend;
+    *out_is_native_kernel = active_native;
     return 0;
 }
 
@@ -131,7 +139,9 @@ static int run_selftest(void) {
 
     uint32_t submitted = 0u;
     uint32_t drained = 0u;
-    int ring_rc = run_ring_selftest(&submitted, &drained);
+    const char* backend_name = "unknown";
+    int is_native_kernel = 0;
+    int ring_rc = run_ring_selftest(&submitted, &drained, &backend_name, &is_native_kernel);
     if (ring_rc != 0) {
         fprintf(stderr, "FAIL: ring selftest failed with code %d\n", ring_rc);
         return ring_rc;
@@ -148,8 +158,8 @@ static int run_selftest(void) {
         sizeof(StealifyCqEntry),
         submitted,
         drained,
-        stealify_ring_backend_name(),
-        stealify_ring_backend_is_native_kernel() ? "true" : "false"
+        backend_name,
+        is_native_kernel ? "true" : "false"
     );
     return 0;
 }

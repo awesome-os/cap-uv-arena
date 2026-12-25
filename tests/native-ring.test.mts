@@ -60,6 +60,11 @@ test('standalone native binary passes --selftest ring submit/drain without Node.
   assert.equal(parsed.ringSelftest, true);
   assert.equal(parsed.submitted, 4);
   assert.equal(parsed.drained, 4);
-  assert.ok(parsed.backend.endsWith('-stub'));
-  assert.equal(parsed.nativeKernelQueue, false);
+  if (process.platform === 'win32') {
+    assert.equal(parsed.backend, 'win32-iocp');
+    assert.equal(parsed.nativeKernelQueue, true);
+  } else {
+    assert.ok(parsed.backend.endsWith('-stub'));
+    assert.equal(parsed.nativeKernelQueue, false);
+  }
 });

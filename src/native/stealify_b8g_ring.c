@@ -10,15 +10,24 @@
  *   - Soft/hard link error propagation (`STEALIFY_SQ_FLAG_HARD_LINK`)
  *   - Platform backend hooks for Windows IOCP, Linux io_uring, and macOS kqueue
  *
- * Honesty note: The platform backend hooks below compile cleanly on each OS
- * target, but real OS kernel queue syscalls (`CreateIoCompletionPort`,
- * `io_uring_setup`, `kqueue`) are NOT yet invoked. All ops currently complete
- * through the synchronous stub hook.
+ * Honesty note: On Windows (`_WIN32`), `backend_open` creates a real IOCP
+ * handle via `CreateIoCompletionPort`, completions are posted and dequeued
+ * via `PostQueuedCompletionStatus` / `GetQueuedCompletionStatus(timeout=0)`,
+ * and `backend_close` releases the handle via `CloseHandle`. If handle
+ * creation fails, or on Linux/macOS targets (where `io_uring_setup` / `kqueue`
+ * are still pending stubs), `is_native_kernel` honestly reports 0.
  */
 
 #include "stealify_b8g_ring.h"
 
 #include <string.h>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 #if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L) && !defined(__STDC_NO_ATOMICS__)
 #include <stdatomic.h>
@@ -52,10 +61,36 @@ static uint32_t is_power_of_two(uint32_t n) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Platform backend hooks (OS kernel queue calls are pending stubs)           */
+/* Platform backend (real Windows IOCP; POSIX io_uring/kqueue pending stubs)  */
 /* -------------------------------------------------------------------------- */
 
 const char* stealify_ring_backend_name(void) {
+#if defined(_WIN32)
+  return "win32-iocp";
+#elif defined(__linux__)
+  return "linux-io_uring-stub";
+#elif defined(__APPLE__)
+  return "macos-kqueue-stub";
+#else
+  return "generic-sync-stub";
+#endif
+}
+
+int stealify_ring_backend_is_native_kernel(void) {
+#if defined(_WIN32)
+  return 1;
+#else
+  return 0;
+#endif
+}
+
+const char* stealify_ring_instance_backend_name(const StealifyRing* ring) {
+  if (ring != NULL && ring->backend.initialized &&
+      ring->backend.is_native_kernel && ring->backend.os_handle != NULL) {
+    if (ring->backend.kind == 1u) {
+      return "win32-iocp";
+    }
+  }
 #if defined(_WIN32)
   return "win32-iocp-stub";
 #elif defined(__linux__)
@@ -67,16 +102,27 @@ const char* stealify_ring_backend_name(void) {
 #endif
 }
 
-int stealify_ring_backend_is_native_kernel(void) {
-  return 0;
+int stealify_ring_instance_is_native_kernel(const StealifyRing* ring) {
+  if (ring == NULL) {
+    return 0;
+  }
+  return (ring->backend.initialized && ring->backend.is_native_kernel &&
+          ring->backend.os_handle != NULL)
+             ? 1
+             : 0;
 }
 
 static int backend_open(StealifyBackendState* backend) {
   backend->os_handle = NULL;
   backend->ops_dispatched = 0u;
+  backend->is_native_kernel = 0u;
 #if defined(_WIN32)
-  /* Pending: CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 0) */
   backend->kind = 1u;
+  HANDLE iocp = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 1);
+  if (iocp != NULL) {
+    backend->os_handle = (void*)iocp;
+    backend->is_native_kernel = 1u;
+  }
 #elif defined(__linux__)
   /* Pending: syscall(__NR_io_uring_setup, entries, &params) */
   backend->kind = 2u;
@@ -121,8 +167,13 @@ static int32_t backend_dispatch_op(
 }
 
 static void backend_close(StealifyBackendState* backend) {
-  /* Pending: CloseHandle / close(ring_fd) / close(kq) */
+#ifdef _WIN32
+  if (backend->os_handle != NULL && backend->is_native_kernel != 0u) {
+    CloseHandle((HANDLE)backend->os_handle);
+  }
+#endif
   backend->os_handle = NULL;
+  backend->is_native_kernel = 0u;
   backend->initialized = 0u;
 }
 
@@ -275,11 +326,28 @@ int stealify_ring_process_sq(StealifyRing* ring, uint64_t now_ns) {
     available = max_deferred;
   }
 
+#ifdef _WIN32
+  typedef struct StealifyPendingCq {
+    StealifySqEntry sqe;
+    int32_t         result;
+    uint32_t        cq_flags;
+  } StealifyPendingCq;
+
+  StealifyPendingCq pending[64];
+  uint32_t pending_count = 0u;
+  HANDLE iocp = (ring->backend.is_native_kernel && ring->backend.os_handle != NULL)
+                    ? (HANDLE)ring->backend.os_handle
+                    : NULL;
+#endif
+
   for (uint32_t i = 0; i < available; ++i) {
     StealifySqEntry sqe = ring->sq[(sq_head + i) & ring->mask];
+    int32_t res = 0;
+    uint32_t cq_flags = STEALIFY_CQ_FLAG_NONE;
+    StealifyChainState* chain = NULL;
 
     if (sqe.chain_id > 0u) {
-      StealifyChainState* chain = find_or_create_chain(ring, sqe.chain_id);
+      chain = find_or_create_chain(ring, sqe.chain_id);
       if (chain != NULL && sqe.seq_in_chain > chain->next_seq) {
         deferred[deferred_count++] = sqe;
         ring->deferred_total++;
@@ -288,18 +356,10 @@ int stealify_ring_process_sq(StealifyRing* ring, uint64_t now_ns) {
 
       if (chain != NULL && chain->failed &&
           ((sqe.flags & STEALIFY_SQ_FLAG_HARD_LINK) != 0u)) {
-        if (push_cq(ring, &sqe, STEALIFY_ERR_CANCEL,
-                    STEALIFY_CQ_FLAG_CANCELLED | STEALIFY_CQ_FLAG_CHAIN_ERR,
-                    now_ns) == 0) {
-          completed_count++;
-        }
-        chain->next_seq++;
-        continue;
-      }
-
-      int32_t res = 0;
-      uint32_t cq_flags = STEALIFY_CQ_FLAG_NONE;
-      if (sqe.capability != 0u && (ring->header->capability_mask & sqe.capability) == 0u) {
+        res = STEALIFY_ERR_CANCEL;
+        cq_flags = STEALIFY_CQ_FLAG_CANCELLED | STEALIFY_CQ_FLAG_CHAIN_ERR;
+      } else if (sqe.capability != 0u &&
+                 (ring->header->capability_mask & sqe.capability) == 0u) {
         res = STEALIFY_ERR_PERM;
         cq_flags |= STEALIFY_CQ_FLAG_CHAIN_ERR;
         if (chain != NULL) {
@@ -314,29 +374,70 @@ int stealify_ring_process_sq(StealifyRing* ring, uint64_t now_ns) {
           }
         }
       }
-
-      if (push_cq(ring, &sqe, res, cq_flags, now_ns) == 0) {
-        completed_count++;
-      }
       if (chain != NULL) {
         chain->next_seq++;
       }
-      continue;
+    } else {
+      /* Unchained out-of-order op */
+      if (sqe.capability != 0u &&
+          (ring->header->capability_mask & sqe.capability) == 0u) {
+        res = STEALIFY_ERR_PERM;
+      } else {
+        res = backend_dispatch_op(&ring->backend, &sqe, now_ns);
+      }
     }
 
-    /* Unchained out-of-order op */
-    int32_t res = 0;
-    uint32_t cq_flags = STEALIFY_CQ_FLAG_NONE;
-    if (sqe.capability != 0u && (ring->header->capability_mask & sqe.capability) == 0u) {
-      res = STEALIFY_ERR_PERM;
-    } else {
-      res = backend_dispatch_op(&ring->backend, &sqe, now_ns);
+#ifdef _WIN32
+    if (iocp != NULL) {
+      uint32_t idx = pending_count;
+      pending[idx].sqe = sqe;
+      pending[idx].result = res;
+      pending[idx].cq_flags = cq_flags;
+      BOOL posted = PostQueuedCompletionStatus(
+          iocp,
+          (DWORD)(uint32_t)res,
+          (ULONG_PTR)sqe.user_data,
+          (LPOVERLAPPED)(uintptr_t)(idx + 1u));
+      if (posted) {
+        pending_count++;
+        continue;
+      }
     }
+#endif
 
     if (push_cq(ring, &sqe, res, cq_flags, now_ns) == 0) {
       completed_count++;
     }
   }
+
+#ifdef _WIN32
+  if (iocp != NULL && pending_count > 0u) {
+    for (uint32_t i = 0; i < pending_count; ++i) {
+      DWORD bytes_transferred = 0u;
+      ULONG_PTR completion_key = 0u;
+      LPOVERLAPPED overlapped = NULL;
+      BOOL dequeued = GetQueuedCompletionStatus(
+          iocp,
+          &bytes_transferred,
+          &completion_key,
+          &overlapped,
+          0u);
+      if (!dequeued) {
+        break;
+      }
+      uintptr_t raw_token = (uintptr_t)overlapped;
+      if (raw_token == 0u || raw_token > (uintptr_t)pending_count) {
+        continue;
+      }
+      uint32_t idx = (uint32_t)(raw_token - 1u);
+      int32_t cq_result = (int32_t)(uint32_t)bytes_transferred;
+      if (push_cq(ring, &pending[idx].sqe, cq_result,
+                  pending[idx].cq_flags, now_ns) == 0) {
+        completed_count++;
+      }
+    }
+  }
+#endif
 
   /* Consume the scanned prefix, then re-queue any deferred chained ops. */
   new_tail = sq_head + available;
