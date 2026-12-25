@@ -16,6 +16,8 @@ import {
   createNodeShellShim,
   createStealifyB8gBinding,
   createVirtualClock,
+  isValidWasmHeader,
+  runWasiModule,
 } from './index.mts';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -38,5 +40,7 @@ export function createUvArenaCapability() {
     'uv.createArenaLoop': createArenaLoop,
     'uv.createBinding': createStealifyB8gBinding,
     'uv.createNodeShellShim': createNodeShellShim,
+    'uv.isValidWasmHeader': isValidWasmHeader,
+    'uv.runWasiModule': runWasiModule,
   };
 }
