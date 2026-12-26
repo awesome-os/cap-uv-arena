@@ -1,0 +1,188 @@
+name: Release Native
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build Native (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    continue-on-error: ${{ matrix.continue_on_error }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x86_64
+            ext: ''
+            continue_on_error: false
+          - os: windows-latest
+            target: windows-x86_64
+            ext: '.exe'
+            continue_on_error: false
+          - os: macos-latest
+            target: macos-arm64
+            ext: ''
+            continue_on_error: true
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Compile, selftest, and generate checksum + OCI metadata
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          EXT: ${{ matrix.ext }}
+        run: |
+          START_MS=$(node -e "console.log(Date.now())")
+          node scripts/build-native.mts
+          BUILD_END_MS=$(node -e "console.log(Date.now())")
+          echo "[timing] build-native (${TARGET}) -> $((BUILD_END_MS - START_MS)) ms"
+
+          BIN="dist/stealify-b8g-loader${EXT}"
+          SELFTEST_OUT=$("./$BIN" --selftest)
+          echo "$SELFTEST_OUT"
+          SELFTEST_END_MS=$(node -e "console.log(Date.now())")
+          echo "[timing] selftest (${TARGET}) -> $((SELFTEST_END_MS - BUILD_END_MS)) ms"
+
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const crypto = require("node:crypto");
+
+            const target = process.env.TARGET;
+            const ext = process.env.EXT || "";
+            const srcBin = path.join("dist", `stealify-b8g-loader${ext}`);
+            const releaseDir = "release";
+            fs.mkdirSync(releaseDir, { recursive: true });
+
+            const manifest = JSON.parse(fs.readFileSync("manifest.json", "utf8"));
+            const abi = manifest.triplet.abi;
+            const selftest = JSON.parse(process.argv[1]);
+
+            const assetName = `stealify-b8g-loader-${target}${ext}`;
+            const dstBin = path.join(releaseDir, assetName);
+            fs.copyFileSync(srcBin, dstBin);
+            if (!ext) {
+              fs.chmodSync(dstBin, 0o755);
+            }
+
+            const buf = fs.readFileSync(dstBin);
+            const sha256 = crypto.createHash("sha256").update(buf).digest("hex");
+            const bytes = buf.length;
+
+            const ociName = `${target}-${abi}.oci.json`;
+            const oci = {
+              schemaVersion: 1,
+              triplet: manifest.triplet,
+              target,
+              file: assetName,
+              sha256,
+              bytes,
+              backend: selftest.backend,
+              abiMagic: selftest.abiMagic,
+              nativeKernelQueue: selftest.nativeKernelQueue,
+            };
+            fs.writeFileSync(
+              path.join(releaseDir, ociName),
+              `${JSON.stringify(oci, null, 2)}\n`,
+              "utf8",
+            );
+
+            fs.writeFileSync(
+              path.join(releaseDir, "SHA256SUMS.txt"),
+              `${sha256}  ${assetName}\n`,
+              "utf8",
+            );
+
+            console.log(JSON.stringify({ ok: true, assetName, ociName, sha256, bytes, backend: selftest.backend }));
+          ' "$SELFTEST_OUT"
+
+          END_MS=$(node -e "console.log(Date.now())")
+          ELAPSED_MS=$((END_MS - START_MS))
+          echo "[timing] total-build+metadata (${TARGET}) -> ${ELAPSED_MS} ms"
+          {
+            echo "### Native Release Build (${TARGET})"
+            echo "- Binary: \`stealify-b8g-loader-${TARGET}${EXT}\`"
+            echo "- Duration: **${ELAPSED_MS} ms**"
+            echo "- Selftest: \`${SELFTEST_OUT}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload native release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: stealify-b8g-loader-${{ matrix.target }}
+          path: release/*
+          if-no-files-found: error
+
+  publish:
+    name: Attach Native Assets to GitHub Release
+    needs: build
+    if: ${{ needs.build.result == 'success' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          pattern: stealify-b8g-loader-*
+
+      - name: Merge SHA256SUMS.txt and attach assets to release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          START_MS=$(date +%s%3N)
+          mkdir -p dist-release
+          : > dist-release/SHA256SUMS.txt
+
+          for dir in artifacts/stealify-b8g-loader-*; do
+            [ -d "$dir" ] || continue
+            if [ -f "$dir/SHA256SUMS.txt" ]; then
+              cat "$dir/SHA256SUMS.txt" >> dist-release/SHA256SUMS.txt
+            fi
+            for f in "$dir"/*; do
+              base=$(basename "$f")
+              if [ "$base" != "SHA256SUMS.txt" ]; then
+                cp "$f" "dist-release/$base"
+              fi
+            done
+          done
+
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "$TAG" --generate-notes
+          fi
+          gh release upload "$TAG" dist-release/* --clobber
+
+          END_MS=$(date +%s%3N)
+          ELAPSED_MS=$((END_MS - START_MS))
+          echo "[timing] gh-release-upload (${TAG}) -> ${ELAPSED_MS} ms"
+          {
+            echo "### Release Assets Attached (${TAG})"
+            echo "- Duration: **${ELAPSED_MS} ms**"
+            echo '```'
+            cat dist-release/SHA256SUMS.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
