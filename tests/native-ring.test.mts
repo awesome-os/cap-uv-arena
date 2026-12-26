@@ -63,6 +63,18 @@ test('standalone native binary passes --selftest ring submit/drain without Node.
   if (process.platform === 'win32') {
     assert.equal(parsed.backend, 'win32-iocp');
     assert.equal(parsed.nativeKernelQueue, true);
+  } else if (process.platform === 'linux') {
+    assert.ok(
+      parsed.backend === 'linux-io_uring' || parsed.backend === 'linux-io_uring-stub',
+      `unexpected linux backend: ${parsed.backend}`,
+    );
+    assert.equal(parsed.nativeKernelQueue, parsed.backend === 'linux-io_uring');
+  } else if (process.platform === 'darwin') {
+    assert.ok(
+      parsed.backend === 'macos-kqueue' || parsed.backend === 'macos-kqueue-stub',
+      `unexpected darwin backend: ${parsed.backend}`,
+    );
+    assert.equal(parsed.nativeKernelQueue, parsed.backend === 'macos-kqueue');
   } else {
     assert.ok(parsed.backend.endsWith('-stub'));
     assert.equal(parsed.nativeKernelQueue, false);
