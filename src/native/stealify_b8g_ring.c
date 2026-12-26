@@ -10,12 +10,17 @@
  *   - Soft/hard link error propagation (`STEALIFY_SQ_FLAG_HARD_LINK`)
  *   - Platform backend hooks for Windows IOCP, Linux io_uring, and macOS kqueue
  *
- * Honesty note: On Windows (`_WIN32`), `backend_open` creates a real IOCP
- * handle via `CreateIoCompletionPort`, completions are posted and dequeued
- * via `PostQueuedCompletionStatus` / `GetQueuedCompletionStatus(timeout=0)`,
- * and `backend_close` releases the handle via `CloseHandle`. If handle
- * creation fails, or on Linux/macOS targets (where `io_uring_setup` / `kqueue`
- * are still pending stubs), `is_native_kernel` honestly reports 0.
+ * Honesty note:
+ *   - Windows (`_WIN32`): `backend_open` creates a real IOCP handle via
+ *     `CreateIoCompletionPort`, completions round-trip through
+ *     `PostQueuedCompletionStatus` / `GetQueuedCompletionStatus(timeout=0)`,
+ *     and `backend_close` calls `CloseHandle`.
+ *   - Linux (`__linux__`): `backend_open` calls raw `syscall(__NR_io_uring_setup)`
+ *     (zero `liburing` dependency) and closes the fd in `backend_close`.
+ *   - macOS (`__APPLE__`): `backend_open` creates a real `kqueue()` fd,
+ *     signals completions via `EVFILT_USER` / `kevent(timeout=0)`, and closes
+ *     it in `backend_close`.
+ * If handle/fd creation fails on any platform, `is_native_kernel` reports 0.
  */
 
 #include "stealify_b8g_ring.h"
@@ -27,6 +32,14 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#elif defined(__linux__)
+#include <linux/io_uring.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#elif defined(__APPLE__)
+#include <sys/event.h>
+#include <sys/time.h>
+#include <unistd.h>
 #endif
 
 #if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L) && !defined(__STDC_NO_ATOMICS__)
@@ -61,23 +74,23 @@ static uint32_t is_power_of_two(uint32_t n) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Platform backend (real Windows IOCP; POSIX io_uring/kqueue pending stubs)  */
+/* Platform backend (real Windows IOCP, Linux io_uring, macOS kqueue)         */
 /* -------------------------------------------------------------------------- */
 
 const char* stealify_ring_backend_name(void) {
 #if defined(_WIN32)
   return "win32-iocp";
 #elif defined(__linux__)
-  return "linux-io_uring-stub";
+  return "linux-io_uring";
 #elif defined(__APPLE__)
-  return "macos-kqueue-stub";
+  return "macos-kqueue";
 #else
   return "generic-sync-stub";
 #endif
 }
 
 int stealify_ring_backend_is_native_kernel(void) {
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__linux__) || defined(__APPLE__)
   return 1;
 #else
   return 0;
@@ -89,6 +102,12 @@ const char* stealify_ring_instance_backend_name(const StealifyRing* ring) {
       ring->backend.is_native_kernel && ring->backend.os_handle != NULL) {
     if (ring->backend.kind == 1u) {
       return "win32-iocp";
+    }
+    if (ring->backend.kind == 2u) {
+      return "linux-io_uring";
+    }
+    if (ring->backend.kind == 3u) {
+      return "macos-kqueue";
     }
   }
 #if defined(_WIN32)
@@ -124,11 +143,24 @@ static int backend_open(StealifyBackendState* backend) {
     backend->is_native_kernel = 1u;
   }
 #elif defined(__linux__)
-  /* Pending: syscall(__NR_io_uring_setup, entries, &params) */
   backend->kind = 2u;
+#if defined(__NR_io_uring_setup)
+  struct io_uring_params params;
+  memset(&params, 0, sizeof(params));
+  long fd = syscall(__NR_io_uring_setup, 64u, &params);
+  if (fd >= 0) {
+    /* Store fd + 1 so valid fd 0 never collides with NULL. */
+    backend->os_handle = (void*)(uintptr_t)(fd + 1);
+    backend->is_native_kernel = 1u;
+  }
+#endif
 #elif defined(__APPLE__)
-  /* Pending: kqueue() */
   backend->kind = 3u;
+  int kq = kqueue();
+  if (kq >= 0) {
+    backend->os_handle = (void*)(uintptr_t)(kq + 1);
+    backend->is_native_kernel = 1u;
+  }
 #else
   backend->kind = 0u;
 #endif
@@ -170,6 +202,13 @@ static void backend_close(StealifyBackendState* backend) {
 #ifdef _WIN32
   if (backend->os_handle != NULL && backend->is_native_kernel != 0u) {
     CloseHandle((HANDLE)backend->os_handle);
+  }
+#elif defined(__linux__) || defined(__APPLE__)
+  if (backend->os_handle != NULL && backend->is_native_kernel != 0u) {
+    int fd = (int)((uintptr_t)backend->os_handle - 1u);
+    if (fd >= 0) {
+      close(fd);
+    }
   }
 #endif
   backend->os_handle = NULL;
@@ -436,6 +475,15 @@ int stealify_ring_process_sq(StealifyRing* ring, uint64_t now_ns) {
         completed_count++;
       }
     }
+  }
+#elif defined(__APPLE__)
+  if (ring->backend.is_native_kernel && ring->backend.os_handle != NULL && completed_count > 0) {
+    int kq = (int)((uintptr_t)ring->backend.os_handle - 1u);
+    struct kevent kev_set;
+    struct kevent kev_out;
+    struct timespec zero_ts = { 0, 0 };
+    EV_SET(&kev_set, 1u, EVFILT_USER, EV_ADD | EV_CLEAR, NOTE_TRIGGER, 0, NULL);
+    (void)kevent(kq, &kev_set, 1, &kev_out, 1, &zero_ts);
   }
 #endif
 
