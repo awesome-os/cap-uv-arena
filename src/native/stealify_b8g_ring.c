@@ -23,6 +23,10 @@
  * If handle/fd creation fails on any platform, `is_native_kernel` reports 0.
  */
 
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+
 #include "stealify_b8g_ring.h"
 
 #include <string.h>
@@ -33,9 +37,6 @@
 #endif
 #include <windows.h>
 #elif defined(__linux__)
-#ifndef _GNU_SOURCE
-#define _GNU_SOURCE
-#endif
 #include <linux/io_uring.h>
 #include <sys/syscall.h>
 #include <unistd.h>
