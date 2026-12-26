@@ -33,6 +33,9 @@
 #endif
 #include <windows.h>
 #elif defined(__linux__)
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <linux/io_uring.h>
 #include <sys/syscall.h>
 #include <unistd.h>

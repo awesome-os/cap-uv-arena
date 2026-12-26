@@ -56,3 +56,53 @@ jobs:
             echo "| \`npm test\` | ${STATUS} | ${ELAPSED_MS} ms |"
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$EXIT_CODE"
+
+  native-build:
+    name: Native Build & Selftest (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Compile C11 native ring loader & run --selftest
+        shell: bash
+        run: |
+          START_MS=$(node -e "console.log(Date.now())")
+          node scripts/build-native.mts
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            BIN="dist/stealify-b8g-loader.exe"
+          else
+            BIN="dist/stealify-b8g-loader"
+          fi
+          OUT=$("./$BIN" --selftest)
+          echo "$OUT"
+          END_MS=$(node -e "console.log(Date.now())")
+          ELAPSED_MS=$((END_MS - START_MS))
+          echo "[timing] native-build+selftest -> ${ELAPSED_MS} ms"
+          {
+            echo "### Native Build & Selftest (${{ matrix.os }})"
+            echo "- Binary: \`$BIN\`"
+            echo "- Duration: **${ELAPSED_MS} ms**"
+            echo "- Output: \`$OUT\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload native loader artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: stealify-b8g-loader-${{ matrix.os }}
+          path: |
+            dist/stealify-b8g-loader
+            dist/stealify-b8g-loader.exe
+          if-no-files-found: error
