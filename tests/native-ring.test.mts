@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import {
+  createStealifyB8gBinding,
+  STEALIFY_B8G_ABI_MAGIC_V1,
+  type StealifyNativeAddon,
+} from '../src/addon-binding.mts';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const buildScript = join(root, 'scripts', 'build-native.mts');
@@ -14,6 +20,7 @@ const exe = join(
     ? 'stealify-b8g-loader.exe'
     : 'stealify-b8g-loader',
 );
+const nodeAddon = join(root, 'dist', 'stealify-b8g.node');
 
 test('build-native.mts compiles standalone native ring binary cleanly', () => {
   const buildOut = execFileSync(process.execPath, [buildScript], {
@@ -79,4 +86,40 @@ test('standalone native binary passes --selftest ring submit/drain without Node.
     assert.ok(parsed.backend.endsWith('-stub'));
     assert.equal(parsed.nativeKernelQueue, false);
   }
+});
+
+test('real stealify-b8g.node addon loads in Node and round-trips through binding', (t) => {
+  if (!existsSync(nodeAddon)) {
+    t.skip('dist/stealify-b8g.node not built (run scripts/build-native.mts --napi)');
+    return;
+  }
+  const req = createRequire(import.meta.url);
+  const addon = req(nodeAddon) as StealifyNativeAddon;
+  assert.equal(addon.abiMagic, STEALIFY_B8G_ABI_MAGIC_V1);
+
+  const binding = createStealifyB8gBinding({
+    allowedCapabilities: ['arena', 'timers', 'clock'],
+    addon,
+  });
+  assert.equal(binding.backendKind, 'native-addon');
+
+  const seq1 = binding.submit({ moduleId: 1, op: 0, arg0: 0, userData: 42n });
+  const seq2 = binding.setTimer(10, 99n);
+  assert.equal(seq1, 0n);
+  assert.equal(seq2, 1n);
+
+  const drained = binding.drainReady();
+  assert.equal(drained.length, 2);
+  assert.equal(drained[0]!.userData, 42n);
+  assert.equal(drained[0]!.result, 0);
+  assert.equal(drained[1]!.userData, 99n);
+  assert.equal(drained[1]!.result, 0);
+  assert.equal(binding.drainReady().length, 0);
+
+  const st = binding.stats();
+  assert.equal(st.submitted, 2);
+  assert.equal(st.completed, 2);
+  assert.equal(st.pending, 0);
+
+  binding.close();
 });
