@@ -5,6 +5,11 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      include_macos:
+        type: boolean
+        description: Include hosted macos-latest arm64 runner
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -22,19 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            target: linux-x86_64
-            ext: ''
-            continue_on_error: false
-          - os: windows-latest
-            target: windows-x86_64
-            ext: '.exe'
-            continue_on_error: false
-          - os: macos-latest
-            target: macos-arm64
-            ext: ''
-            continue_on_error: true
+        include: ${{ fromJSON(inputs.include_macos && '[{"os":"ubuntu-latest","target":"linux-x86_64","ext":"","continue_on_error":false},{"os":"windows-latest","target":"windows-x86_64","ext":".exe","continue_on_error":false},{"os":"macos-latest","target":"macos-arm64","ext":"","continue_on_error":true}]' || '[{"os":"ubuntu-latest","target":"linux-x86_64","ext":"","continue_on_error":false},{"os":"windows-latest","target":"windows-x86_64","ext":".exe","continue_on_error":false}]') }}
 
     steps:
       - name: Checkout repository
@@ -126,9 +119,10 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload native release artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: stealify-b8g-loader-${{ matrix.target }}
+          retention-days: 7
           path: release/*
           if-no-files-found: error
 
@@ -143,7 +137,7 @@ jobs:
 
     steps:
       - name: Download build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: artifacts
           pattern: stealify-b8g-loader-*
