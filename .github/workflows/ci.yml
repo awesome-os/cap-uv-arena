@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      include_macos:
+        type: boolean
+        description: Include hosted macos-latest arm64 runner
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -65,7 +70,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON(inputs.include_macos && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
 
     steps:
       - name: Checkout repository
@@ -99,9 +104,10 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload native loader artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: stealify-b8g-loader-${{ matrix.os }}
+          retention-days: 7
           path: |
             dist/stealify-b8g-loader
             dist/stealify-b8g-loader.exe
