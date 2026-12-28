@@ -11,7 +11,8 @@
     "./addon-binding": "./src/addon-binding.mts",
     "./wasi-preview1": "./src/wasi-preview1.mts",
     "./wasi-loader": "./src/wasi-loader.mts",
-    "./unified-entry": "./src/unified-entry.mts"
+    "./unified-entry": "./src/unified-entry.mts",
+    "./policy-filter": "./src/policy-filter.mts"
   },
   "scripts": {
     "test": "node --test tests/*.test.mts"

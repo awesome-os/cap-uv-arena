@@ -8,3 +8,4 @@ export * from './addon-binding.mts';
 export * from './wasi-preview1.mts';
 export * from './wasi-loader.mts';
 export * from './unified-entry.mts';
+export * from './policy-filter.mts';
